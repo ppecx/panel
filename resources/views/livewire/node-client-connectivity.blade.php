@@ -12,38 +12,54 @@
             @if ($wsUrl && $wsToken)
                 try {
                     await new Promise((resolve, reject) => {
-                        const timeout = setTimeout(() => {
-                            ws.close();
-                            reject(new Error('timeout'));
-                        }, 10000);
-
                         const ws = new WebSocket('{{ $wsUrl }}');
+                        let settled = false;
+
+                        const finish = (error = null) => {
+                            if (settled) {
+                                return;
+                            }
+
+                            settled = true;
+                            clearTimeout(timeout);
+                            ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+                            ws.close();
+
+                            if (error) {
+                                reject(error);
+                            } else {
+                                resolve();
+                            }
+                        };
+
+                        const timeout = setTimeout(() => finish(new Error('timeout')), 10000);
 
                         ws.onerror = () => {
-                            clearTimeout(timeout);
-                            ws.close();
-                            reject(new Error('ws_error'));
+                            finish(new Error('ws_error'));
                         };
 
                         // Wings closes a suspended server's socket with 4409 before auth,
                         // which still proves the websocket reached Wings
                         ws.onclose = (event) => {
-                            if (event.code === 4409) {
-                                clearTimeout(timeout);
-                                resolve();
-                            }
+                            finish(event.code === 4409 ? null : new Error('ws_closed'));
                         };
 
                         ws.onopen = () => {
-                            ws.send(JSON.stringify({ event: 'auth', args: ['{{ $wsToken }}'] }));
+                            try {
+                                ws.send(JSON.stringify({ event: 'auth', args: ['{{ $wsToken }}'] }));
+                            } catch (e) {
+                                finish(e);
+                            }
                         };
 
                         ws.onmessage = (event) => {
-                            const data = JSON.parse(event.data);
-                            if (data.event === 'auth success') {
-                                clearTimeout(timeout);
-                                ws.close();
-                                resolve();
+                            try {
+                                const data = JSON.parse(event.data);
+                                if (data.event === 'auth success') {
+                                    finish();
+                                }
+                            } catch (e) {
+                                finish(e);
                             }
                         };
                     });
